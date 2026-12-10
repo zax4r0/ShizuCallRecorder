@@ -20,6 +20,7 @@ import com.kitsumed.shizucallrecorder.data.AppPreferences
 import com.kitsumed.shizucallrecorder.data.call.EnrichedCallData
 import com.kitsumed.shizucallrecorder.data.recording.RecordingFailure
 import com.kitsumed.shizucallrecorder.data.recording.RecordingPlan
+import com.kitsumed.shizucallrecorder.integrations.scrcpy.ScrcpyConfig
 import com.kitsumed.shizucallrecorder.system.storage.SafHelper
 import com.kitsumed.shizucallrecorder.utils.AppLogger
 import com.kitsumed.shizucallrecorder.utils.RecordingFileNameFormatter
@@ -144,12 +145,12 @@ class RecordingSession(
 
         try {
             if (plan.isScreenRecording) {
-                val serverPath = com.kitsumed.shizucallrecorder.integrations.scrcpy.ScrcpyConfig.getServerPath()
+                val serverPath = ScrcpyConfig.getServerPath()
                 remoteService.startScrcpyRecording(
                     outputPfd!!,
                     serverPath,
                     true,
-                    "mic-voice-communication",
+                    ScrcpyConfig.CALL_MIC_SOURCE,
                     recordingCallback
                 )
                 AppLogger.i("Recording session initialized scrcpy screen recording engine successfully.")

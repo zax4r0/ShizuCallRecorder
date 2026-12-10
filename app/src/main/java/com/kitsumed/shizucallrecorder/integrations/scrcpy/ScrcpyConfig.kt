@@ -18,12 +18,16 @@ object ScrcpyConfig {
     const val SERVER_MAIN_CLASS = "com.genymobile.scrcpy.Server"
     const val SERVER_JAR_PATH = "/data/local/tmp/scrcpy-5.0-server.jar"
 
+    // scrcpy uses the source's default privacy setting. VOICE_COMMUNICATION can silence
+    // the call app's input, while VOICE_RECOGNITION requests a shareable microphone.
+    const val CALL_MIC_SOURCE = "mic-voice-recognition"
+
     fun getServerPath(): String = SERVER_JAR_PATH
 
     fun buildServerArgs(
         scidHex: String,
         recordScreen: Boolean,
-        audioSource: String = "mic-voice-communication",
+        audioSource: String = CALL_MIC_SOURCE,
         videoCodec: String = "h264",
         audioCodec: String = "aac",
         videoBitRate: Int = 4000000
