@@ -1,6 +1,7 @@
 ---
 # https://vitepress.dev/reference/default-theme-home-page
 layout: home
+title: Free and Open-Source Android Call Recorder
 
 head:
   - - meta
@@ -12,7 +13,32 @@ head:
         background call recorder, android 14 call recorder, android 15 call recorder
         android 13 call recorder, android 16 call recorder, android 12 call recorder
         android 11+ call recorder, free android call recorder, safe call recorder android,
-        clear audio call recorder, third-party app call recorder, voip call recorder android
+        clear audio call recorder, third-party app call recorder, voip call recorder android,
+        open source, foss
+  - - script
+    - type: application/ld+json
+    - |
+        {
+          "@context": "https://schema.org",
+          "@type": "MobileApplication",
+          "name": "ShizuCallRecorder",
+          "operatingSystem": "Android",
+          "applicationCategory": "UtilitiesApplication",
+          "description": "Free, open-source, FOSS and privacy friendly Android call recording app with no ads or subscriptions. Empowers ADB to record phone calls on non-rooted device!",
+          "url": "https://kitsumed.github.io/ShizuCallRecorder/",
+          "creator": {
+            "@type": "Person",
+            "name": "kitsumed"
+          },
+          "maintainer": {
+            "@type": "Person",
+            "name": "kitsumed"
+          },
+          "offers": {
+            "@type": "Offer",
+            "price": 0
+          }
+        }
 
 hero:
   name: "ShizuCallRecorder"
@@ -28,7 +54,6 @@ hero:
     - theme: alt
       text: 📥 Download via Github
       link: https://github.com/kitsumed/ShizuCallRecorder/releases/latest
-      
     - theme: alt
       text: 📦 Download via F-Droid
       link: https://f-droid.org/packages/com.kitsumed.shizucallrecorder/
@@ -58,14 +83,17 @@ features:
 
   - icon: 🔒
     title: Privacy First & Secure
-    details: 100% open-source (GPL-3.0), with immutable and attested releases. Built-in security toggles to manage the Shizuku and minimize possible attack surfaces.
+    details: 100% open-source (GPL-3.0), with GPG signing, immutable and attested releases. Built-in security toggles to manage the Shizuku and minimize possible attack surfaces.
     linkText: Verify Attestations
     link: https://github.com/kitsumed/ShizuCallRecorder/attestations
+    rel: external noopener
+    target: _blank
 ---
 
 <script setup>
 import { ref, computed, onMounted, nextTick } from 'vue'
-import { VPTeamMembers } from 'vitepress/theme'
+import { VPTeamMembers, ReviewCarousel } from './.vitepress/theme'
+import { reviews } from './data/reviews'
 
 // Main team members
 const baseTeamMembers = [
@@ -224,6 +252,18 @@ onMounted(async () => {
   }
 })
 </script>
+
+<br>
+
+## What Users Are Saying
+
+<ReviewCarousel :reviews="reviews" />
+<p style="text-align: center; margin-top: 24px;">
+  Want to share your experience? 
+  <a href="https://github.com/kitsumed/ShizuCallRecorder/edit/main/docs/data/reviews.js" target="_blank" rel="noopener">
+    Post your own review and make a PR to add it!
+  </a>
+</p>
 
 <br>
 
