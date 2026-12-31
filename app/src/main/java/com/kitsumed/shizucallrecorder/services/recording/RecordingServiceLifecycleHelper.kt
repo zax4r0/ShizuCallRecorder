@@ -21,6 +21,7 @@ import com.kitsumed.shizucallrecorder.data.AppPreferences
 import com.kitsumed.shizucallrecorder.data.call.EnrichedCallData
 import com.kitsumed.shizucallrecorder.integrations.shizuku.ShizukuConnectionManager
 import com.kitsumed.shizucallrecorder.utils.AppLogger
+import dev.zax4r0.suite.ipc.SuiteBroadcaster
 
 /**
  * Stateless lifecycle helpers extracted from [RecordingForegroundService] to keep the service
@@ -100,12 +101,14 @@ internal object RecordingServiceLifecycleHelper {
         notificationHelper: RecordingNotificationHelper,
         session: RecordingSession
     ) {
-        if (!preferences.isPostRecordingFileActionsNotificationEnabled()) return
         val fileUri = session.currentRecordingUri ?: return
         val docFile = DocumentFile.fromSingleUri(context, fileUri)
         if (docFile != null && docFile.exists() && docFile.length() > 0) {
-            AppLogger.d("Showing post-recording notification for user actions.")
-            notificationHelper.showPostCallNotification(fileUri, session.initializationMetadata)
+            SuiteBroadcaster.emitRecordingFinished(context, fileUri.toString())
+            if (preferences.isPostRecordingFileActionsNotificationEnabled()) {
+                AppLogger.d("Showing post-recording notification for user actions.")
+                notificationHelper.showPostCallNotification(fileUri, session.initializationMetadata)
+            }
         }
     }
 }

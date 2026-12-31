@@ -213,9 +213,11 @@ dependencies {
     implementation(libs.libphonenumber)
     libphonenumberArtifact(libs.libphonenumber)
 
-    // Shizuku
-    implementation(libs.shizukuApi)
-    implementation(libs.shizukuProvider)
+    // Pure Porter SDK (no legacy Shizuku client dependency)
+    implementation("com.github.d4rken-org.porter-api:sdk-extras:0.9.1")
+
+    // Suite IPC
+    implementation("dev.zax4r0.suite:suite-ipc:1.0.0")
 
     /*
      * Local Hidden Stubs for Android Framework (IContentProvider, etc)

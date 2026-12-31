@@ -22,7 +22,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import rikka.shizuku.Shizuku
+import eu.darken.porter.sdk.Porter
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileWriter
@@ -162,7 +162,8 @@ internal class AppLoggerFileWriter {
         writer.println("=== ShizuCallRecorder AppLogger Export ===")
         writer.println("Generated: $timestamp")
         writer.println("App Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-        writer.println("Shizuku Supported Server API: ${Shizuku.getLatestServiceVersion()}")
+        val porterInfo = Porter.connection.value?.serverInfo
+        writer.println("Porter Backend / API: ${porterInfo?.backend ?: "Disconnected"} (v${porterInfo?.version ?: -1})")
         writer.println("Manufacturer: ${Build.MANUFACTURER}")
         writer.println("Model: ${Build.MODEL}")
         writer.println("Device: ${Build.DEVICE}")

@@ -38,6 +38,7 @@ import com.kitsumed.shizucallrecorder.ui.screens.sponsor.SponsorScreen
 import com.kitsumed.shizucallrecorder.ui.theme.ShizuCallRecorderTheme
 import com.kitsumed.shizucallrecorder.ui.viewmodels.AppNavigationViewModel
 import com.kitsumed.shizucallrecorder.ui.viewmodels.SettingsViewModel
+import eu.darken.porter.sdk.Porter
 
 /**
  * Top-level router composable called from [MainActivity].
@@ -99,6 +100,15 @@ fun AppNavigationScreen() {
     // Trigger when the app resume activity, we want to refresh the navigation screens since
     // the user may have changed something in the system settings (e.g. granted a permission) that affects the onboarding status.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        appNavViewModel.refresh()
+    }
+
+    // Re-evaluate onboarding reactively when Porter connects, disconnects, or updates permission state.
+    val porterState by Porter.state.collectAsStateWithLifecycle()
+    val porterConnection by Porter.connection.collectAsStateWithLifecycle()
+    val porterPermissionState = porterConnection?.permission?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(porterState, porterPermissionState) {
+        porterConnection?.checkPermission()
         appNavViewModel.refresh()
     }
 

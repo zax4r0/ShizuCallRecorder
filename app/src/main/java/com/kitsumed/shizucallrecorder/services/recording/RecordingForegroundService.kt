@@ -18,13 +18,18 @@ import com.kitsumed.shizucallrecorder.data.call.EnrichedCallData
 import com.kitsumed.shizucallrecorder.data.recording.RecordingFailure
 import com.kitsumed.shizucallrecorder.integrations.shizuku.ShizukuConnectionManager
 import com.kitsumed.shizucallrecorder.utils.AppLogger
+import dev.zax4r0.suite.ipc.SuiteBroadcaster
+import dev.zax4r0.suite.ipc.SuiteContract
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -54,6 +59,8 @@ class RecordingForegroundService : Service() {
 
         /** Sent when the user dismisses the ongoing foreground notification on Android 14+. */
         const val ACTION_NOTIFICATION_DISMISSED = "com.kitsumed.shizucallrecorder.SERVICE_NOTIFICATION_DISMISSED"
+
+        private const val SUITE_HOLD_ID = "active-call"
     }
 
     private lateinit var shizukuManager: ShizukuConnectionManager
@@ -63,6 +70,7 @@ class RecordingForegroundService : Service() {
     private lateinit var overlayController: RecordingOverlayController
 
     private var shellService: IShellService? = null
+    private var holdRenewJob: Job? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _serviceState = MutableStateFlow<RecordingServiceState>(RecordingServiceState.Standby(null))
@@ -201,6 +209,7 @@ class RecordingForegroundService : Service() {
 
     override fun onDestroy() {
         AppLogger.v("RecordingForegroundService is destroying... Ensuring cleanup...")
+        releaseSuiteHold()
         serviceScope.cancel()
         overlayController.hideOverlay()
         stopRecordingSessionAndService()
@@ -243,10 +252,39 @@ class RecordingForegroundService : Service() {
         _serviceState.update {
             RecordingServiceState.Active(session = activeSession, isPaused = false, metadata = metadata)
         }
+        acquireSuiteHold()
         AppLogger.i("The recording session has been started successfully. Service state updated to Active.")
     }
 
+    private fun acquireSuiteHold() {
+        SuiteBroadcaster.acquireHold(
+            context = this,
+            holdId = SUITE_HOLD_ID,
+            flags = SuiteContract.HoldFlags.CALL_RECORDING,
+            reason = "Call recording active"
+        )
+        holdRenewJob?.cancel()
+        holdRenewJob = serviceScope.launch {
+            while (isActive) {
+                delay(SuiteContract.RECOMMENDED_RENEW_INTERVAL_MS)
+                SuiteBroadcaster.acquireHold(
+                    context = this@RecordingForegroundService,
+                    holdId = SUITE_HOLD_ID,
+                    flags = SuiteContract.HoldFlags.CALL_RECORDING,
+                    reason = "Call recording active"
+                )
+            }
+        }
+    }
+
+    private fun releaseSuiteHold() {
+        holdRenewJob?.cancel()
+        holdRenewJob = null
+        SuiteBroadcaster.releaseHold(this, holdId = SUITE_HOLD_ID)
+    }
+
     private fun stopRecordingSessionAndService() {
+        releaseSuiteHold()
         val activeSession = (_serviceState.value as? RecordingServiceState.Active)?.session
         if (activeSession == null) {
             AppLogger.d("No active session, exiting standby state, removing foreground notification and stopping service.")
