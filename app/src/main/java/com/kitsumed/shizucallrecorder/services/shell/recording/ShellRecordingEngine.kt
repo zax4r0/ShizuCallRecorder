@@ -8,7 +8,6 @@
 
 package com.kitsumed.shizucallrecorder.services.shell.recording
 
-import android.media.AudioRecord
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import com.kitsumed.shizucallrecorder.IRecordingCallback
@@ -21,80 +20,43 @@ import com.kitsumed.shizucallrecorder.services.shell.recording.processing.Record
 import com.kitsumed.shizucallrecorder.utils.AppLogger
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
-import kotlin.math.abs
 
 /**
- * Owns the lifetime of one recording session, manage the recording state, and run the capture logic.
- *
- * On the app side, this may be referred as the "remote recording engine".
+ * Owns the lifetime of one recording session, manages recording state, and coordinates
+ * the capture and encoder threads running inside the privileged shell process.
  */
 class ShellRecordingEngine {
 
-    companion object {
-        /**
-         * Translates native [AudioRecord.read] error codes into human-readable strings.
-         */
-        private fun parseAudioRecordError(errorCode: Int): String {
-            return when (errorCode) {
-                AudioRecord.ERROR_INVALID_OPERATION -> "ERROR_INVALID_OPERATION"
-                AudioRecord.ERROR_BAD_VALUE -> "ERROR_BAD_VALUE"
-                AudioRecord.ERROR_DEAD_OBJECT -> "ERROR_DEAD_OBJECT"
-                AudioRecord.ERROR -> "ERROR (GENERIC)"
-                else -> "UNKNOWN_ERROR ($errorCode)"
-            } + " ($errorCode)"
-        }
-    }
-    // Thread-safe flags for recording / paused state.
     private val recordingActive = AtomicBoolean(false)
     private val recordingPaused = AtomicBoolean(false)
 
     private var outputFile: ParcelFileDescriptor? = null
     private var currentPlan: RecordingPlan? = null
-
     private var primaryCapture: IAudioCapture<*>? = null
     private var secondaryCapture: IAudioCapture<*>? = null
-
     private var captureThread: Thread? = null
     private var encoderThread: Thread? = null
+    private var encoder: AudioEncoder? = null
+    private var recordingCallback: IRecordingCallback? = null
+
+    private val framePool = ShellAudioFramePool()
+
     /**
-     * Shutdown hook to finalize the recording session if the shell process exits unexpectedly.
-     * Prevents leaving a corrupted recording file.
+     * Finalizes an active session if the shell process exits unexpectedly so the output file
+     * is not left truncated/corrupted.
      */
     private val shutdownHookThread = Thread({
         if (recordingActive.get()) {
-            // This lambda caller cannot be resolved from the stack trace on release builds.
-            AppLogger.w("SCR:ShellRecordingEngine", "Shell process died unexpectedly with an active recording session. Finalizing recording...")
+            // Lambda caller cannot be resolved from the stack trace on release builds.
+            AppLogger.w(
+                "SCR:ShellRecordingEngine",
+                "Shell process died unexpectedly with an active recording session. Finalizing recording..."
+            )
             stop()
         }
     }, "ShellRecordingEngine-ShutdownHook")
-
-    private var encoder: AudioEncoder? = null
-
-    private var recordingCallback: IRecordingCallback? = null
-
-    // Make the pool size 2 second worth of audio frames (blocks). Calculation is in milliseconds.
-    private val poolSize: Int = (2_000L / AudioConfig.BLOCK_DURATION_MS).toInt()
-    private val emptyQueue = ArrayBlockingQueue<AudioFrame>(poolSize)
-    private val readyQueue = ArrayBlockingQueue<AudioFrame>(poolSize)
-
-    /**
-     * Represents a single audio frame, containing the primary and secondary audio buffers.
-     * @param hasSecondary Whether the frame should include a secondary buffer.
-     */
-    private class AudioFrame(hasSecondary: Boolean) {
-        val primaryBuffer: ByteBuffer = ByteBuffer.allocateDirect(AudioConfig.BLOCK_SIZE_BYTES)
-            .order(ByteOrder.nativeOrder())
-        val secondaryBuffer: ByteBuffer? = if (hasSecondary) {
-            ByteBuffer.allocateDirect(AudioConfig.BLOCK_SIZE_BYTES).order(ByteOrder.nativeOrder())
-        } else null
-
-        var primaryRead: Int = 0
-        var secondaryRead: Int = 0
-    }
 
     fun start(outputFile: ParcelFileDescriptor, plan: RecordingPlan, callback: IRecordingCallback) {
         synchronized(this) {
@@ -110,26 +72,18 @@ class ShellRecordingEngine {
 
                 AppLogger.i(
                     "Recording session accepted. " +
-                            "primary=${plan.primary}, " +
-                            "secondary=${plan.secondary}, " +
-                            "isAudioChannelSplitEnabled=${plan.isAudioChannelSplitEnabled}, " +
-                            "codec=${plan.codec.key}, " +
-                            "bitrate=${plan.bitrate}, poolSize=$poolSize"
+                        "primary=${plan.primary}, " +
+                        "secondary=${plan.secondary}, " +
+                        "isAudioChannelSplitEnabled=${plan.isAudioChannelSplitEnabled}, " +
+                        "codec=${plan.codec.key}, " +
+                        "bitrate=${plan.bitrate}, poolSize=${framePool.capacity}"
                 )
 
-                // Pre-allocate the object pool
-                emptyQueue.clear()
-                readyQueue.clear()
-                repeat(poolSize) {
-                    emptyQueue.add(AudioFrame(hasSecondary = plan.secondary != null))
-                }
+                framePool.reset(hasSecondary = plan.secondary != null)
 
-                // We create the capture objects
                 primaryCapture = plan.primary.createCapture()
-                // Secondary capture is optional, so we only create it if the plan specifies a secondary source.
                 secondaryCapture = plan.secondary?.createCapture()
 
-                // Mono (1) or stereo (2) output channels.
                 val outputChannelCount = if (plan.isAudioChannelSplitEnabled) 2 else 1
                 encoder = AudioEncoder(
                     outputFileDescriptor = outputFile.fileDescriptor,
@@ -138,9 +92,7 @@ class ShellRecordingEngine {
                     bitrate = plan.bitrate
                 )
 
-
-                // We start both captures before starting to process the audio.
-                // For dual-source (secondary), this help avoid mis-aligned audio streams.
+                // Start both captures before reading to keep dual-source streams aligned.
                 primaryCapture!!.start()
                 secondaryCapture?.start()
 
@@ -150,19 +102,16 @@ class ShellRecordingEngine {
                 }
 
                 captureThread = thread(name = "ShellRecordingEngine-CaptureThread", isDaemon = true) {
-                    // Set thread priority to reduce logging "RecordThread: buffer overflow" and audio glitches.
+                    // Elevate priority to reduce AudioRecord buffer overflows and glitches.
                     Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
                     captureLoop()
                 }
 
-                // Register the shutdown hook to finalize the recording session if the shell process exits unexpectedly.
                 attachShutdownHook()
-
                 AppLogger.i("Native audio capture started.")
-            } catch (e: Throwable) { // Catch ALL (include low-level exceptions) that may occur.
+            } catch (e: Throwable) { // Catch all errors, including low-level native/encoder failures.
                 AppLogger.e("Failed to start native recording session.", e)
                 reportFailure(RecordingFailure.CAPTURE_START_FAILED)
-                // Stop the recording session to clean up resources and reset the state.
                 stop()
             }
         }
@@ -172,110 +121,78 @@ class ShellRecordingEngine {
         val primary = checkNotNull(primaryCapture)
         val secondary = secondaryCapture
 
-        // Trash buffers for shedding load when the encoder is backed up
-        // NOTE: WE MUST use allocateDirect() here because AudioRecord.read(ByteBuffer) requires a direct buffer. Else read() will always return 0.
+        // Direct trash buffers shed load when the encoder lags; AudioRecord.read requires direct buffers.
         val trashPrimaryBuffer = ByteBuffer.allocateDirect(AudioConfig.BLOCK_SIZE_BYTES).order(ByteOrder.nativeOrder())
-        val trashSecondaryBuffer = secondary?.let { ByteBuffer.allocateDirect(AudioConfig.BLOCK_SIZE_BYTES).order(ByteOrder.nativeOrder()) }
+        val trashSecondaryBuffer = secondary?.let {
+            ByteBuffer.allocateDirect(AudioConfig.BLOCK_SIZE_BYTES).order(ByteOrder.nativeOrder())
+        }
 
-        var consecutivePrimarySilentBlocks = 0L
-        var consecutiveSecondarySilentBlocks = 0L
-        var primarySilenceWarned = false
-        var secondarySilenceWarned = false
+        val primarySilence = ShellSilenceTracker("Primary", primary)
+        val secondarySilence = secondary?.let { ShellSilenceTracker("Secondary", it) }
         var hasCapturedNonSilentAudio = false
         var droppedFrames = 0L
 
         try {
             while (recordingActive.get()) {
-                // Try to get a clean buffer. If null, the encoder is lagging.
-                val frame = emptyQueue.poll(5, TimeUnit.MILLISECONDS)
-
+                val frame = framePool.pollEmpty()
                 val pBuffer = frame?.primaryBuffer ?: trashPrimaryBuffer
                 val sBuffer = frame?.secondaryBuffer ?: trashSecondaryBuffer
 
-                // [Primary Capture]
-                // Clear the buffers before each read to ensure we don't have leftover data from previous reads.
                 pBuffer.clear()
                 val primaryRead = primary.read(pBuffer, AudioConfig.BLOCK_SIZE_BYTES)
-                if (primaryRead < 0) throw IllegalStateException("Primary audio capture failed: ${parseAudioRecordError(primaryRead)}")
-
-                // We set the limit of the buffer to the number of bytes read, and reset the position to 0 so that the processor can read from the start of the buffer.
+                if (primaryRead < 0) {
+                    throw IllegalStateException("Primary audio capture failed: ${parseAudioRecordError(primaryRead)}")
+                }
                 if (primaryRead > 0) {
-                    pBuffer.limit(primaryRead)
-                    pBuffer.position(0)
-
-                    if (isBufferSilent(pBuffer, primaryRead)) {
-                        consecutivePrimarySilentBlocks++
-                        if (consecutivePrimarySilentBlocks % AudioConfig.SILENCE_WARNING_INTERVAL_BLOCKS == 0L && !primarySilenceWarned) {
-                            primarySilenceWarned = true
-                            AppLogger.w("Primary capture (${primary.plan}) has been silent for the last $consecutivePrimarySilentBlocks blocks. Was Silenced By Android? --> ${primary.isCaptureSilenced()}")
-                        }
-                    } else {
-                        hasCapturedNonSilentAudio = true
-                        if (primarySilenceWarned) {
-                            AppLogger.i("Primary capture (${primary.plan}) resumed audio after $consecutivePrimarySilentBlocks silent blocks.")
-                            primarySilenceWarned = false
-                        }
-                        consecutivePrimarySilentBlocks = 0L
-                    }
+                    pBuffer.limit(primaryRead).position(0)
+                    if (primarySilence.recordBlock(pBuffer, primaryRead)) hasCapturedNonSilentAudio = true
                 }
 
-                // [Secondary capture]
                 var secondaryRead = 0
                 if (secondary != null && sBuffer != null) {
                     sBuffer.clear()
                     secondaryRead = secondary.read(sBuffer, AudioConfig.BLOCK_SIZE_BYTES)
-
-                    if (secondaryRead < 0) throw IllegalStateException("Secondary audio capture failed: ${parseAudioRecordError(secondaryRead)}")
-
+                    if (secondaryRead < 0) {
+                        throw IllegalStateException("Secondary audio capture failed: ${parseAudioRecordError(secondaryRead)}")
+                    }
                     if (secondaryRead > 0) {
-                        sBuffer.limit(secondaryRead)
-                        sBuffer.position(0)
-
-                        if (isBufferSilent(sBuffer, secondaryRead)) {
-                            consecutiveSecondarySilentBlocks++
-                            if (consecutiveSecondarySilentBlocks % AudioConfig.SILENCE_WARNING_INTERVAL_BLOCKS == 0L && !secondarySilenceWarned) {
-                                secondarySilenceWarned = true
-                                AppLogger.w("Secondary capture (${secondary.plan}) has been silent for the last $consecutiveSecondarySilentBlocks blocks. Was Silenced By Android? --> ${secondary.isCaptureSilenced()}")
-                            }
-                        } else {
-                            hasCapturedNonSilentAudio = true
-                            if (secondarySilenceWarned) {
-                                AppLogger.i("Secondary capture (${secondary.plan}) resumed audio after $consecutiveSecondarySilentBlocks silent blocks.")
-                                secondarySilenceWarned = false
-                            }
-                            consecutiveSecondarySilentBlocks = 0L
-                        }
+                        sBuffer.limit(secondaryRead).position(0)
+                        if (secondarySilence?.recordBlock(sBuffer, secondaryRead) == true) hasCapturedNonSilentAudio = true
                     }
                 }
 
-                // If both capture have been silent for X amount of time, and we never captured any audio before they became silent, consider the session as failed.
                 if (!hasCapturedNonSilentAudio) {
-                    val primaryFailed = consecutivePrimarySilentBlocks >= AudioConfig.SILENCE_FAILURE_INTERVAL_BLOCKS
-                    val secondaryFailed = secondary == null || consecutiveSecondarySilentBlocks >= AudioConfig.SILENCE_FAILURE_INTERVAL_BLOCKS
+                    val primaryFailed = primarySilence.hasExceededFailureThreshold()
+                    val secondaryFailed = secondarySilence?.hasExceededFailureThreshold() ?: true
                     if (primaryFailed && secondaryFailed) {
-                        AppLogger.e("Both primary (${primary.plan}) and secondary (${secondary?.plan}) audio captures have been silent for over ${AudioConfig.SILENCE_FAILURE_INTERVAL_BLOCKS} blocks without ever capturing any audio. Stopping recording.")
+                        AppLogger.e(
+                            "Both primary (${primary.plan}) and secondary (${secondary?.plan}) audio captures " +
+                                "have been silent for over ${AudioConfig.SILENCE_FAILURE_INTERVAL_BLOCKS} blocks " +
+                                "without ever capturing any audio. Stopping recording."
+                        )
                         reportFailure(RecordingFailure.CAPTURE_IS_SILENT)
                         stop()
                         return
                     }
                 }
 
-                // If we couldn't get a clean buffer from the pool, we drop the frame to prevent OS buffer overflow.
                 if (frame == null) {
                     droppedFrames++
-                    if (droppedFrames % 10 == 0L) AppLogger.w("Encoder is lagging behind. Capture loop dropped $droppedFrames frames to prevent OS overflow.")
+                    if (droppedFrames % 10 == 0L) {
+                        AppLogger.w("Encoder is lagging behind. Capture loop dropped $droppedFrames frames to prevent OS overflow.")
+                    }
                     continue
                 }
 
-                // If paused, recycle the frame without processing/adding to queue as to not advance the recording clock.
+                // Recycle without advancing the encoder queue so paused time is excluded from output PTS.
                 if (recordingPaused.get()) {
-                    emptyQueue.put(frame)
+                    framePool.recycle(frame)
                     continue
                 }
 
                 frame.primaryRead = primaryRead
                 frame.secondaryRead = secondaryRead
-                readyQueue.put(frame) // Send to encoder thread
+                framePool.enqueueReady(frame)
             }
         } catch (t: Throwable) {
             if (recordingActive.get()) AppLogger.e("Audio capture loop failed.", t)
@@ -288,6 +205,8 @@ class ShellRecordingEngine {
         val plan = currentPlan ?: return
         val processor = PcmProcessor(plan)
         val clock = RecordingClock()
+        val outputChannelCount = if (plan.isAudioChannelSplitEnabled) 2 else 1
+        val outputFrameSize = outputChannelCount * AudioConfig.PCM_BYTES_PER_SAMPLE
 
         val outputBuffer = ByteBuffer.allocateDirect(
             if (plan.isAudioChannelSplitEnabled) AudioConfig.STEREO_BLOCK_SIZE_BYTES else AudioConfig.BLOCK_SIZE_BYTES
@@ -296,12 +215,9 @@ class ShellRecordingEngine {
         var blocksRead = 0L
 
         try {
-            while (recordingActive.get() || !readyQueue.isEmpty()) {
-                // Use poll with a timeout so it doesn't block forever if the session ends abruptly
-                val frame = readyQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
-
+            while (recordingActive.get() || !framePool.isReadyEmpty()) {
+                val frame = framePool.pollReady() ?: continue
                 blocksRead++
-                // Clear the output buffer before processing to ensure we don't have leftover data from previous processing.
                 outputBuffer.clear()
 
                 val processedBytes = processor.process(
@@ -314,33 +230,22 @@ class ShellRecordingEngine {
 
                 if (processedBytes <= 0) {
                     AppLogger.w("Audio processing failed for frame $blocksRead, it returned $processedBytes. Skipping this frame.")
-                    emptyQueue.put(frame)
+                    framePool.recycle(frame)
                     continue
                 }
 
                 val presentationTimeUs = clock.currentPresentationTimeUs()
-                // Mono (1) or stereo (2) output channels.
-                val outputChannelCount = if (plan.isAudioChannelSplitEnabled) 2 else 1
-
-                val outputFrameSize = outputChannelCount * AudioConfig.PCM_BYTES_PER_SAMPLE
                 val frameCount = processedBytes / outputFrameSize
-
-                // The processor has already written the processed PCM data into the output buffer, so we just need to flip it to prepare for reading.
                 outputBuffer.flip()
 
-                encoder?.encode(
-                    pcm = outputBuffer,
-                    presentationTimeUs = presentationTimeUs
-                )
-
+                encoder?.encode(pcm = outputBuffer, presentationTimeUs = presentationTimeUs)
                 clock.advance(frameCount.toLong())
 
                 if (blocksRead % AudioConfig.LOG_INTERVAL_BLOCKS == 0L) {
                     AppLogger.d("Audio encoding running. blocks=$blocksRead, ptsUs=$presentationTimeUs")
                 }
 
-                // Return buffer to pool
-                emptyQueue.put(frame)
+                framePool.recycle(frame)
             }
         } catch (t: Throwable) {
             AppLogger.e("Audio encoding loop failed.", t)
@@ -349,36 +254,16 @@ class ShellRecordingEngine {
         }
     }
 
-    private fun isBufferSilent(buffer: ByteBuffer, byteCount: Int): Boolean {
-        val sampleCount = byteCount / AudioConfig.PCM_BYTES_PER_SAMPLE
-        if (sampleCount <= 0) return true
-
-        // Process each sample in the buffer / block.
-        val baseOffset = buffer.position()
-        for (i in 0 until sampleCount) {
-            // We read the sample as a short (16-bit PCM) and convert it to an int for comparison.
-            val sample = buffer.getShort(baseOffset + i * AudioConfig.PCM_BYTES_PER_SAMPLE).toInt()
-            val absSample = if (sample == Int.MIN_VALUE) Int.MAX_VALUE else abs(sample)
-            // As soon as we find audio in any sample, stop checking the block and return.
-            if (absSample > AudioConfig.SILENCE_FAILURE_AMPLITUDE) {
-                return false
-            }
-        }
-        return true
-    }
-
     fun pause() {
         synchronized(this) {
             if (!recordingActive.get()) {
                 AppLogger.w("pause() called without an active session.")
                 return
             }
-
             if (!recordingPaused.compareAndSet(false, true)) {
                 AppLogger.d("pause() ignored because session is already paused.")
                 return
             }
-
             AppLogger.i("Native recording session paused.")
         }
     }
@@ -389,12 +274,10 @@ class ShellRecordingEngine {
                 AppLogger.w("resume() called without an active session.")
                 return
             }
-
             if (!recordingPaused.compareAndSet(true, false)) {
                 AppLogger.d("resume() ignored because session is not paused.")
                 return
             }
-
             AppLogger.i("Native recording session resumed.")
         }
     }
@@ -407,77 +290,33 @@ class ShellRecordingEngine {
             if (!isActive && !hasResources) {
                 AppLogger.d("stop() called without an active session and without resources.")
                 return
-            } else if (!isActive && hasResources) {
+            } else if (!isActive) {
                 AppLogger.w("stop() called without an active session, but resources are still allocated. Cleaning up resources.")
             }
 
             AppLogger.i("Stopping native recording session...")
 
-            /*
-             * Stop the audio captures first so blocking read() calls can return on the captureThread loop.
-             */
-            runCatching {
-                primaryCapture?.stop()
-            }.onFailure {
-                AppLogger.w("Failed to stop primary audio capture.", it)
-            }
+            // Stop captures first so blocking read() calls unblock on the capture thread.
+            runCatching { primaryCapture?.stop() }.onFailure { AppLogger.w("Failed to stop primary audio capture.", it) }
             primaryCapture = null
 
-            runCatching {
-                secondaryCapture?.stop()
-            }.onFailure {
-                AppLogger.w("Failed to stop secondary audio capture.", it)
-            }
+            runCatching { secondaryCapture?.stop() }.onFailure { AppLogger.w("Failed to stop secondary audio capture.", it) }
             secondaryCapture = null
 
-            val cThread = captureThread
-            if (cThread != null && cThread !== Thread.currentThread()) {
-                runCatching {
-                    // Wait for up to 2 seconds for the capture thread to finish processing read.
-                    cThread.join(2_000L)
-                }.onFailure {
-                    AppLogger.w("Failed waiting for capture thread shutdown.", it)
-                }
-            }
+            joinThread(captureThread, 2_000L, "capture")
             captureThread = null
 
-            val eThread = encoderThread
-            if (eThread != null && eThread !== Thread.currentThread()) {
-                runCatching {
-                    eThread.join(4_000L)
-                }.onFailure {
-                    AppLogger.w("Failed waiting for encoder thread shutdown.", it)
-                }
-            }
+            joinThread(encoderThread, 4_000L, "encoder")
             encoderThread = null
 
-            /*
-             * At this point no more new PCM is being submitted to MediaCodec.
-             * Now flush/finalize the encoder and close the output file descriptor.
-             */
-            runCatching {
-                // Write the end-of-stream signal to the encoder and wait for it to finish.
-                encoder?.finish()
-            }.onFailure {
-                AppLogger.e("Failed to finalize audio encoder.", it)
-            }
-
-            runCatching {
-                encoder?.release()
-            }.onFailure {
-                AppLogger.w("Failed to release audio encoder.", it)
-            }
-
+            // Finalize and release encoder only after no more PCM is submitted.
+            runCatching { encoder?.finish() }.onFailure { AppLogger.e("Failed to finalize audio encoder.", it) }
+            runCatching { encoder?.release() }.onFailure { AppLogger.w("Failed to release audio encoder.", it) }
             encoder = null
             currentPlan = null
 
-            // We close the output file descriptor last, after the encoder has been finalized and released.
-            runCatching {
-                outputFile?.close()
-            }.onFailure {
-                AppLogger.w("Failed to close recording output descriptor.", it)
-            }
-
+            // Close output FD last so the muxer can finish writing headers/trailers.
+            runCatching { outputFile?.close() }.onFailure { AppLogger.w("Failed to close recording output descriptor.", it) }
             outputFile = null
             recordingCallback = null
             recordingPaused.set(false)
@@ -487,36 +326,28 @@ class ShellRecordingEngine {
         }
     }
 
-    /**
-     * Register [shutdownHookThread] from the current VM/process.
-     */
+    private fun joinThread(target: Thread?, timeoutMs: Long, label: String) {
+        if (target != null && target !== Thread.currentThread()) {
+            runCatching { target.join(timeoutMs) }
+                .onFailure { AppLogger.w("Failed waiting for $label thread shutdown.", it) }
+        }
+    }
+
     private fun attachShutdownHook() {
-        runCatching {
-            Runtime.getRuntime().addShutdownHook(shutdownHookThread)
-        }.onFailure {
-            AppLogger.w("Failed to attach the recording shutdown hook. An unexpected process death may leave a corrupted file.", it)
-        }
+        runCatching { Runtime.getRuntime().addShutdownHook(shutdownHookThread) }
+            .onFailure {
+                AppLogger.w(
+                    "Failed to attach the recording shutdown hook. An unexpected process death may leave a corrupted file.",
+                    it
+                )
+            }
     }
 
-    /**
-     * Unregister [shutdownHookThread] from the current VM/process.
-     *
-     * @returns true if the hook was previously registered and is now successfully removed, false otherwise, including for errors.
-     */
-    private fun detachShutdownHook(): Boolean {
-        return runCatching { Runtime.getRuntime().removeShutdownHook(shutdownHookThread) }.getOrDefault(false)
-    }
+    private fun detachShutdownHook(): Boolean =
+        runCatching { Runtime.getRuntime().removeShutdownHook(shutdownHookThread) }.getOrDefault(false)
 
-    /**
-     * Reports a recording failure to the registered callback, if any.
-     *
-     * @param error The [RecordingFailure] to report.
-     */
     private fun reportFailure(error: RecordingFailure) {
-        runCatching {
-            recordingCallback?.onRecordingFailure(error)
-        }.onFailure {
-            AppLogger.w("Failed to deliver recording failure callback.", it)
-        }
+        runCatching { recordingCallback?.onRecordingFailure(error) }
+            .onFailure { AppLogger.w("Failed to deliver recording failure callback.", it) }
     }
 }

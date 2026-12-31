@@ -17,9 +17,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,13 +27,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kitsumed.shizucallrecorder.data.AppPreferences
 import com.kitsumed.shizucallrecorder.onboarding.OnboardingStatus
 import com.kitsumed.shizucallrecorder.ui.screens.DisclaimerScreen
-import com.kitsumed.shizucallrecorder.ui.screens.PermissionsScreen
-import com.kitsumed.shizucallrecorder.ui.screens.SettingsScreen
-import com.kitsumed.shizucallrecorder.ui.screens.SponsorScreen
+import com.kitsumed.shizucallrecorder.ui.screens.permissions.PermissionsScreen
+import com.kitsumed.shizucallrecorder.ui.screens.settings.SettingsScreen
+import com.kitsumed.shizucallrecorder.ui.screens.sponsor.SponsorScreen
 import com.kitsumed.shizucallrecorder.ui.theme.ShizuCallRecorderTheme
 import com.kitsumed.shizucallrecorder.ui.viewmodels.AppNavigationViewModel
 import com.kitsumed.shizucallrecorder.ui.viewmodels.SettingsViewModel
@@ -73,14 +72,14 @@ fun AppNavigationScreen() {
      * Every time the flow emits a new [OnboardingStatus.Status] value, Compose triggers a
      * refresh (recompose) so [resolveScreen] picks the correct destination.
      */
-    val onboardingStatus by appNavViewModel.onboardingStatus.collectAsState()
+    val onboardingStatus by appNavViewModel.onboardingStatus.collectAsStateWithLifecycle()
 
     /**
-     * [collectAsState] bridges the [SettingsViewModel.updateTrigger] `StateFlow` to Compose.
+     * [collectAsStateWithLifecycle] bridges the [SettingsViewModel.updateTrigger] `StateFlow` to Compose.
      * Reading allow us to trigger a refresh (recompose) whenever the user changes a setting that requires a
      * major UI update (e.g. theme change) that can only be updated here in the AppNavigationScreen.
      */
-    val settingsViewModelUpdateTrigger by settingsViewModel.updateTrigger.collectAsState() // reading .value here is required so it trigger a recomposition as soon as it changes.
+    val settingsViewModelUpdateTrigger by settingsViewModel.updateTrigger.collectAsStateWithLifecycle() // reading .value here is required so it trigger a recomposition as soon as it changes.
 
     // AppPreferences is used to read preferences directly.
     val preferences = settingsViewModel.preferences

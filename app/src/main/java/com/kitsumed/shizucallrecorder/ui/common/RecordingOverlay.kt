@@ -57,6 +57,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.kitsumed.shizucallrecorder.R
 import com.kitsumed.shizucallrecorder.ui.theme.ShizuCallRecorderTheme
+import com.kitsumed.shizucallrecorder.ui.theme.ShizuTheme
 
 /**
  * The floating overlay UI for controlling the recording.
@@ -108,11 +109,12 @@ fun RecordingOverlay(
     )
 
     // Animate the button background color based on recording state
+    val statusColors = ShizuTheme.status
     val buttonBackgroundColor by animateColorAsState(
         targetValue = if (isActivelyRecording)
             MaterialTheme.colorScheme.errorContainer
         else if (isActivelyPaused)
-            Color.Green.copy(alpha = 0.4f)
+            statusColors.warningContainer.copy(alpha = 0.4f)
         else
             MaterialTheme.colorScheme.primaryContainer,
         animationSpec = tween(durationMillis = 400),
