@@ -110,7 +110,7 @@
             -->
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Call recording: captures and write audio stream during phone calls via Shizuku." />
+                android:value="Call recording: captures and write audio stream during phone calls via Porter." />
         </service>
 
         <receiver

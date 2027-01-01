@@ -13,10 +13,6 @@ composeBom = "2026.09.00"
 material3 = "1.5.0"
 graphicsShapes = "1.0.1"
 
-# Shizuku
-shizuku-api = "13.1.5"
-shizuku-provider = "13.1.5"
-
 # Utility
 aboutlibraries = "15.3.0"
 libphonenumber = "9.0.42"
@@ -45,10 +41,6 @@ androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-
 androidx-compose-ui-text-google-fonts = { group = "androidx.compose.ui", name = "ui-text-google-fonts" }
 androidx-compose-animation = { group = "androidx.compose.animation", name = "animation" }
 androidx-graphics-shapes = { group = "androidx.graphics", name = "graphics-shapes", version.ref = "graphicsShapes" }
-
-# Shizuku
-shizukuApi = { module = "dev.rikka.shizuku:api", version.ref = "shizuku-api" }
-shizukuProvider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku-provider" }
 
 # AboutLibraries
 aboutlibraries-core = { module = "com.mikepenz:aboutlibraries-core", version.ref = "aboutlibraries" }
